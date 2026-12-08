@@ -2,12 +2,10 @@ import os
 import subprocess
 import sys
 import time
-import threading
 import urllib.request
-import urllib.error
 
-from flask import Flask, request, Response, jsonify
 import requests
+from flask import Flask, request, Response, jsonify
 
 PORT = int(os.environ.get("PORT", "10000"))
 API_TOKEN = os.environ.get("API_TOKEN", "")
@@ -22,24 +20,22 @@ piper_process = None
 def start_piper():
     global piper_process
     piper_process = subprocess.Popen([
-        sys.executable, "-m", "piper.http_server",
+        sys.executable, "-m", "piper_tts.http_server",
         "--host", "127.0.0.1",
         "--port", "5000",
+        "--data-dir", "/app",
         "-m", "fr_FR-siwis-medium",
     ])
-    for _ in range(90):
+    for _ in range(120):
         if piper_process.poll() is not None:
             raise RuntimeError("Piper process exited during startup")
         try:
-            with urllib.request.urlopen(PIPER_URL + "/health", timeout=2) as r:
-                if r.status == 200:
+            with urllib.request.urlopen(PIPER_URL + "/health", timeout=2) as response:
+                if response.status == 200:
                     return
         except Exception:
             time.sleep(1)
-    raise RuntimeError("Piper did not become healthy within 90 seconds")
-
-def authorized():
-    return request.headers.get("Authorization", "") == f"Bearer {API_TOKEN}"
+    raise RuntimeError("Piper did not become healthy within 120 seconds")
 
 @app.get("/health")
 def health():
@@ -47,8 +43,9 @@ def health():
 
 @app.post("/synthesize")
 def synthesize():
-    if not authorized():
+    if request.headers.get("Authorization", "") != f"Bearer {API_TOKEN}":
         return jsonify({"error": "Unauthorized"}), 401
+
     data = request.get_json(silent=True) or {}
     text = data.get("text", "")
     if not isinstance(text, str) or not text.strip():
@@ -56,13 +53,12 @@ def synthesize():
     if len(text) > 4000:
         return jsonify({"error": "Text limit is 4000 characters"}), 413
 
-    payload = {
-        "text": text,
-        "voice": "fr_FR-siwis-medium",
-        "length_scale": 1.0,
-    }
     try:
-        result = requests.post(PIPER_URL + "/synthesize", json=payload, timeout=180)
+        result = requests.post(
+            PIPER_URL + "/synthesize",
+            json={"text": text, "voice": "fr_FR-siwis-medium", "length_scale": 1.0},
+            timeout=180,
+        )
         return Response(
             result.content,
             status=result.status_code,
